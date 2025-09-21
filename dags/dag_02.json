@@ -1,0 +1,451 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "POST /api/events/campaign-trigger - Serverless event-driven Living Block execution with cold starts",
+    "assumptions": [
+      "AWS Lambda functions with 1000 concurrent executions limit",
+      "Cold start penalty: 250ms for new function instances",
+      "Warm start service time: 50ms per Lambda execution",
+      "EventBridge has 10ms latency for event propagation",
+      "DynamoDB single-digit millisecond latency with 5ms average",
+      "S3 operations take 20ms average for artifact storage",
+      "External LLM API calls have 400ms latency in serverless context",
+      "Step Functions orchestration adds 15ms overhead per transition",
+      "API Gateway adds 8ms latency with auto-scaling",
+      "Function timeout: 15 minutes, retry policy: 3 attempts with exponential backoff"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 3.0 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "User Interface",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "campaign_trigger_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.path": "/api/events/campaign-trigger", "user_agent.original": "ReactApp/1.0" }
+      }
+    },
+    {
+      "id": "api_gateway",
+      "name": "AWS API Gateway",
+      "type": "api_gateway",
+      "replicas": 1,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 4, "mhz": 3000 },
+      "service_demand_ms": { "mean": 8, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "api_gateway_routing",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/events/campaign-trigger", "server.address": "api-gateway-aws", "faas.trigger": "http" }
+      }
+    },
+    {
+      "id": "cold_start_decision",
+      "name": "Lambda Cold Start Decision",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 3000 },
+      "service_demand_ms": { "mean": 1, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cold_start_check",
+        "span_kind": "internal",
+        "attributes": { "faas.trigger": "http", "aws.lambda.invocation_type": "RequestResponse" }
+      }
+    },
+    {
+      "id": "lambda_block_manager",
+      "name": "Lambda Block Manager",
+      "type": "function",
+      "replicas": 1,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 2, "mhz": 3000 },
+      "service_demand_ms": { "mean": 50, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "lambda_block_manager_execution",
+        "span_kind": "server",
+        "attributes": { "faas.execution": "warm", "faas.name": "BlockManagerFunction", "cloud.provider": "aws", "aws.lambda.invocation_type": "RequestResponse" }
+      }
+    },
+    {
+      "id": "lambda_cold_start",
+      "name": "Lambda Cold Start Penalty",
+      "type": "function",
+      "replicas": 1,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 2, "mhz": 3000 },
+      "service_demand_ms": { "mean": 250, "cv": 1.0, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "lambda_cold_start",
+        "span_kind": "internal",
+        "attributes": { "faas.execution": "cold", "faas.coldstart": "true", "cloud.provider": "aws" }
+      }
+    },
+    {
+      "id": "workflow_controller",
+      "name": "Lambda Workflow Controller",
+      "type": "function",
+      "replicas": 1,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 2, "mhz": 3000 },
+      "service_demand_ms": { "mean": 35, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "workflow_controller_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "WorkflowControllerFunction", "faas.execution": "warm", "operation": "orchestrate_blocks" }
+      }
+    },
+    {
+      "id": "step_functions",
+      "name": "AWS Step Functions",
+      "type": "service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 4, "mhz": 3200 },
+      "service_demand_ms": { "mean": 15, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "step_functions_orchestration",
+        "span_kind": "server",
+        "attributes": { "aws.stepfunctions.state_machine": "CampaignWorkflow", "aws.stepfunctions.execution": "orchestrate" }
+      }
+    },
+    {
+      "id": "eventbridge",
+      "name": "AWS EventBridge",
+      "type": "message_broker",
+      "replicas": 1,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 3200 },
+      "service_demand_ms": { "mean": 10, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "eventbridge_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "campaign-events", "messaging.operation": "publish", "cloud.provider": "aws" }
+      }
+    },
+    {
+      "id": "block_executors",
+      "name": "Lambda Block Executors",
+      "type": "function",
+      "replicas": 1,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 4, "mhz": 3000 },
+      "service_demand_ms": { "mean": 80, "cv": 1.2, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "block_executor_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "BlockExecutorFunction", "faas.trigger": "eventbridge", "block.type": "creative_generator" }
+      }
+    },
+    {
+      "id": "dynamodb",
+      "name": "DynamoDB State Store",
+      "type": "db",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 8, "mhz": 3200 },
+      "service_demand_ms": { "mean": 5, "cv": 0.6, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "dynamodb_operation",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "GetItem", "aws.dynamodb.table_name": "CampaignState", "cloud.provider": "aws" }
+      }
+    },
+    {
+      "id": "s3_artifacts",
+      "name": "S3 Artifact Storage",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 4, "mhz": 3200 },
+      "service_demand_ms": { "mean": 20, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "s3_operation",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "campaign-artifacts", "aws.s3.operation": "PutObject", "cloud.provider": "aws" }
+      }
+    },
+    {
+      "id": "external_llm_api",
+      "name": "External LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 16, "mhz": 3400 },
+      "service_demand_ms": { "mean": 400, "cv": 1.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "external_llm_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "api_gateway",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 30000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 20 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "client_to_api_gateway",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.company.com/api/events/campaign-trigger", "network.protocol.name": "https" }
+      }
+    },
+    {
+      "from": "api_gateway",
+      "to": "cold_start_decision",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1000,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "gateway_cold_start_check",
+        "span_kind": "internal",
+        "attributes": { "faas.trigger": "http", "component": "lambda_runtime" }
+      }
+    },
+    {
+      "from": "cold_start_decision",
+      "to": "lambda_cold_start",
+      "type": "sync_call",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "cold_start_penalty",
+        "span_kind": "internal",
+        "attributes": { "faas.execution": "cold", "faas.coldstart": "true" }
+      }
+    },
+    {
+      "from": "cold_start_decision",
+      "to": "lambda_block_manager",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "invoke_block_manager",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_type": "RequestResponse", "faas.name": "BlockManagerFunction" }
+      }
+    },
+    {
+      "from": "lambda_block_manager",
+      "to": "workflow_controller",
+      "type": "async_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "invoke_workflow_controller",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_type": "Event", "faas.name": "WorkflowControllerFunction" }
+      }
+    },
+    {
+      "from": "workflow_controller",
+      "to": "step_functions",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "start_step_function",
+        "span_kind": "client",
+        "attributes": { "aws.stepfunctions.state_machine": "CampaignWorkflow", "aws.stepfunctions.operation": "StartExecution" }
+      }
+    },
+    {
+      "from": "workflow_controller",
+      "to": "eventbridge",
+      "type": "publish",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 15 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "publish_workflow_event",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "campaign-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "from": "eventbridge",
+      "to": "block_executors",
+      "type": "consume",
+      "visit_ratio": 2.5,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 25 },
+          "success_prob": 0.93
+        }
+      },
+      "otel": {
+        "span_name": "consume_block_event",
+        "span_kind": "consumer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.operation": "consume", "faas.trigger": "eventbridge" }
+      }
+    },
+    {
+      "from": "block_executors",
+      "to": "dynamodb",
+      "type": "db_query",
+      "visit_ratio": 1.8,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 50, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "dynamodb_state_operation",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "UpdateItem", "aws.dynamodb.table_name": "CampaignState" }
+      }
+    },
+    {
+      "from": "block_executors",
+      "to": "external_llm_api",
+      "type": "external_http",
+      "visit_ratio": 0.6,
+      "policy": {
+        "timeout_ms": 20000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 1000, "jitter_pct": 30 },
+          "success_prob": 0.88
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 180000 }
+      },
+      "otel": {
+        "span_name": "llm_api_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o" }
+      }
+    },
+    {
+      "from": "block_executors",
+      "to": "s3_artifacts",
+      "type": "sync_call",
+      "visit_ratio": 1.2,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "s3_artifact_upload",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "campaign-artifacts", "aws.s3.operation": "PutObject", "aws.s3.key": "campaign/output.json" }
+      }
+    },
+    {
+      "from": "lambda_block_manager",
+      "to": "dynamodb",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 50, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "dynamodb_manager_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "GetItem", "aws.dynamodb.table_name": "CampaignState" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "api_gateway", "cold_start_decision", "lambda_cold_start", "lambda_block_manager", "workflow_controller", "step_functions", "eventbridge", "block_executors", "dynamodb", "s3_artifacts", "external_llm_api"]
+}

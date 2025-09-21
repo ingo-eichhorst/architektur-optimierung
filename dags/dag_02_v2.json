@@ -1,0 +1,479 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "AI-powered Living Block workflow execution with optimized caching and warm pools",
+    "assumptions": [
+      "ElastiCache Redis cluster with 70% cache hit rate for LLM responses",
+      "Provisioned concurrency maintains 20 warm Lambda instances for critical functions",
+      "LLM Gateway batches up to 10 requests with 100ms max wait time",
+      "DynamoDB with DAX provides microsecond read latency",
+      "CloudFront CDN reduces static content latency to 5ms",
+      "Multi-provider LLM failover: OpenAI->Claude->Azure with circuit breakers",
+      "Container image-based Lambdas reduce cold start from 250ms to 50ms",
+      "Background processing via SQS for non-critical operations",
+      "Connection pooling reduces database connection overhead",
+      "Circuit breaker triggers at 5 failures with 30s timeout"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 2.0 }
+  },
+  "nodes": [
+    {
+      "id": "user_interface",
+      "name": "User Interface (React/Vue SPA)",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "user_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.path": "/api/workflow/execute", "user_agent.original": "React/18.0" }
+      }
+    },
+    {
+      "id": "cloudfront_api_gateway",
+      "name": "CloudFront CDN + API Gateway",
+      "type": "api_gateway",
+      "replicas": 3,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 5, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "api_gateway_routing",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/workflow/execute", "server.address": "api-gateway", "server.port": 443 }
+      }
+    },
+    {
+      "id": "lambda_workflow_controller",
+      "name": "Lambda Workflow Controller (Warm Pool)",
+      "type": "function",
+      "replicas": 10,
+      "threads": 1,
+      "pool_size": 10,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 25, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "provisioned_concurrency", "multiplicity": 10 }
+      ],
+      "otel": {
+        "span_name": "workflow_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "workflow-controller", "faas.version": "1.2.0", "aws.lambda.invocation.id": "uuid" }
+      }
+    },
+    {
+      "id": "lambda_block_manager",
+      "name": "Lambda Block Manager (Warm Pool)",
+      "type": "function",
+      "replicas": 20,
+      "threads": 1,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 35, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "provisioned_concurrency", "multiplicity": 20 }
+      ],
+      "otel": {
+        "span_name": "block_management",
+        "span_kind": "server",
+        "attributes": { "faas.name": "block-manager", "operation": "get_block_definition" }
+      }
+    },
+    {
+      "id": "dynamodb_dax",
+      "name": "DynamoDB with DAX Cache",
+      "type": "db",
+      "replicas": 3,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "dax_cache", "multiplicity": 3 }
+      ],
+      "otel": {
+        "span_name": "dynamodb_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "query", "db.name": "living_blocks", "net.peer.name": "dax-cluster" }
+      }
+    },
+    {
+      "id": "lambda_block_executors",
+      "name": "Lambda Block Executors",
+      "type": "function",
+      "replicas": 100,
+      "threads": 1,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 2, "mhz": 2800 },
+      "service_demand_ms": { "mean": 60, "cv": 1.0, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "reserved_concurrency", "multiplicity": 100 }
+      ],
+      "otel": {
+        "span_name": "block_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "block-executor", "block.type": "ai_content_generator", "operation": "execute_block" }
+      }
+    },
+    {
+      "id": "elasticache_llm_cache",
+      "name": "ElastiCache LLM Response Cache",
+      "type": "cache",
+      "replicas": 3,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 4, "mhz": 2600 },
+      "service_demand_ms": { "mean": 1, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "llm_cache_lookup",
+        "span_kind": "client",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "net.peer.name": "elasticache-cluster", "cache.hit": "true" }
+      }
+    },
+    {
+      "id": "llm_gateway",
+      "name": "LLM Gateway Service",
+      "type": "service",
+      "replicas": 3,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 4, "mhz": 2800 },
+      "service_demand_ms": { "mean": 15, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "connection_pool", "multiplicity": 15 }
+      ],
+      "otel": {
+        "span_name": "llm_gateway_processing",
+        "span_kind": "server",
+        "attributes": { "service.name": "llm-gateway", "operation": "batch_requests", "llm.provider": "openai" }
+      }
+    },
+    {
+      "id": "external_llm_openai",
+      "name": "OpenAI LLM API (Primary)",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 280, "cv": 1.2, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "openai_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions" }
+      }
+    },
+    {
+      "id": "external_llm_claude",
+      "name": "Claude LLM API (Fallback)",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 80,
+      "pool_size": 80,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 320, "cv": 1.3, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "claude_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.anthropic.com", "ai.model.name": "claude-3-sonnet", "ai.operation.name": "messages" }
+      }
+    },
+    {
+      "id": "eventbridge_async",
+      "name": "EventBridge Async Processing",
+      "type": "message_broker",
+      "replicas": 3,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "eventbridge_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "workflow-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "id": "s3_artifacts",
+      "name": "S3 Artifact Storage",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 200,
+      "pool_size": 200,
+      "processor": { "cpu_cores": 12, "mhz": 2800 },
+      "service_demand_ms": { "mean": 12, "cv": 0.9, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "s3_operation",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "living-blocks-artifacts", "aws.s3.key": "workflow/output", "http.request.method": "PUT" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "user_interface",
+      "to": "cloudfront_api_gateway",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "user_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.company.com/api/workflow/execute", "network.protocol.name": "https" }
+      }
+    },
+    {
+      "from": "cloudfront_api_gateway",
+      "to": "lambda_workflow_controller",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "gateway_to_workflow",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_id": "uuid", "aws.lambda.invoked_arn": "arn:aws:lambda:region:account:function:workflow-controller" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller",
+      "to": "lambda_block_manager",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 100, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_block_manager",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_id": "uuid", "operation": "get_block_definitions" }
+      }
+    },
+    {
+      "from": "lambda_block_manager",
+      "to": "dynamodb_dax",
+      "type": "db_query",
+      "visit_ratio": 1.2,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "block_metadata_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "query", "db.collection.name": "block_definitions" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller",
+      "to": "lambda_block_executors",
+      "type": "async_call",
+      "visit_ratio": 2.5,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_executors",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_id": "uuid", "execution.mode": "async" }
+      }
+    },
+    {
+      "from": "lambda_block_executors",
+      "to": "elasticache_llm_cache",
+      "type": "cache_get",
+      "visit_ratio": 1.0,
+      "branch_probability": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "llm_cache_check",
+        "span_kind": "client",
+        "attributes": { "cache.operation": "get", "cache.key": "prompt_hash_xyz" }
+      }
+    },
+    {
+      "from": "lambda_block_executors",
+      "to": "llm_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 25 },
+          "success_prob": 0.94
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.1, "cooldown_ms": 30000 }
+      },
+      "otel": {
+        "span_name": "cache_miss_llm_request",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "false", "llm.request.type": "completion" }
+      }
+    },
+    {
+      "from": "llm_gateway",
+      "to": "external_llm_openai",
+      "type": "external_http",
+      "visit_ratio": 0.85,
+      "branch_probability": 0.85,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 1000, "jitter_pct": 30 },
+          "success_prob": 0.92
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.05, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "openai_primary_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o", "llm.provider.priority": "1" }
+      }
+    },
+    {
+      "from": "llm_gateway",
+      "to": "external_llm_claude",
+      "type": "external_http",
+      "visit_ratio": 0.15,
+      "branch_probability": 0.15,
+      "policy": {
+        "timeout_ms": 18000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 1200, "jitter_pct": 25 },
+          "success_prob": 0.91
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.05, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "claude_fallback_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.anthropic.com/v1/messages", "ai.model.name": "claude-3-sonnet", "llm.provider.priority": "2" }
+      }
+    },
+    {
+      "from": "llm_gateway",
+      "to": "elasticache_llm_cache",
+      "type": "cache_set",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 100, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "llm_cache_store",
+        "span_kind": "client",
+        "attributes": { "cache.operation": "set", "cache.ttl": "3600", "cache.key": "prompt_hash_xyz" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller",
+      "to": "eventbridge_async",
+      "type": "publish",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "workflow_event_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "workflow-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "from": "lambda_block_executors",
+      "to": "s3_artifacts",
+      "type": "external_http",
+      "visit_ratio": 0.8,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "artifact_storage",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "living-blocks-artifacts", "aws.s3.key": "workflow/output", "http.request.method": "PUT" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": [
+    "user_interface",
+    "cloudfront_api_gateway",
+    "lambda_workflow_controller",
+    "lambda_block_manager",
+    "dynamodb_dax",
+    "lambda_block_executors",
+    "elasticache_llm_cache",
+    "llm_gateway",
+    "external_llm_openai",
+    "external_llm_claude",
+    "eventbridge_async",
+    "s3_artifacts"
+  ]
+}

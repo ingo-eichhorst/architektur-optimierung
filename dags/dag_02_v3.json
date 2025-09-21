@@ -1,0 +1,752 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "Ultra-optimized AI-powered Living Block workflow with streaming, edge AI, and multi-tier caching",
+    "assumptions": [
+      "Edge AI models (Llama 3.2-1B) process 40% of requests with 45ms latency",
+      "Multi-tier caching: L1 edge (40% hit), L2 regional (85% hit), L3 global (95% hit)",
+      "Streaming LLM responses with first token in 150ms, 50ms chunk intervals",
+      "Request classification ML model routes 40% to edge, 30% to cache, 30% to streaming LLM",
+      "Lambda@Edge with 512MB memory, 50 provisioned concurrency instances",
+      "Enhanced ElastiCache cluster with 6x r7g.xlarge nodes",
+      "DynamoDB Global Tables with DAX providing 1ms read latency",
+      "Parallel block execution with max 5 concurrent blocks, 200ms coordination timeout",
+      "Server-Sent Events streaming with 64-token chunks, 50ms buffer timeout",
+      "Circuit breakers with 5% failure threshold, 60s cooldown for external services"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 2.0 }
+  },
+  "nodes": [
+    {
+      "id": "user_interface_streaming",
+      "name": "User Interface (React/Vue SPA + Streaming)",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "streaming_user_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.path": "/api/workflow/execute", "user_agent.original": "React/18.0", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "id": "cloudfront_edge_ai",
+      "name": "CloudFront CDN + Lambda@Edge AI",
+      "type": "api_gateway",
+      "replicas": 6,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 3, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "edge_ai_models", "multiplicity": 3 }
+      ],
+      "otel": {
+        "span_name": "edge_ai_processing",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/workflow/execute", "server.address": "edge-location", "ai.model.name": "llama-3.2-1B" }
+      }
+    },
+    {
+      "id": "request_classifier",
+      "name": "Intelligent Request Classification",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 2, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "request_classification",
+        "span_kind": "internal",
+        "attributes": { "ai.model.name": "request_complexity_classifier", "classification.confidence": "0.92" }
+      }
+    },
+    {
+      "id": "edge_ai_processor",
+      "name": "Edge AI Local Processing",
+      "type": "function",
+      "replicas": 50,
+      "threads": 1,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 45, "cv": 0.4, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "edge_model_memory", "multiplicity": 1 }
+      ],
+      "otel": {
+        "span_name": "edge_ai_inference",
+        "span_kind": "server",
+        "attributes": { "faas.name": "edge-ai-processor", "ai.model.name": "llama-3.2-1B", "ai.operation.name": "text_completion", "deployment.environment": "edge" }
+      }
+    },
+    {
+      "id": "fast_path_controller",
+      "name": "Lambda Fast Path Controller",
+      "type": "function",
+      "replicas": 50,
+      "threads": 1,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 1, "mhz": 3000 },
+      "service_demand_ms": { "mean": 8, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "provisioned_concurrency", "multiplicity": 50 }
+      ],
+      "otel": {
+        "span_name": "fast_path_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "fast-path-controller", "faas.version": "2.0.0", "runtime": "provided.al2" }
+      }
+    },
+    {
+      "id": "api_gateway_main",
+      "name": "Main API Gateway",
+      "type": "api_gateway",
+      "replicas": 5,
+      "threads": 1000,
+      "pool_size": 1000,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 4, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "main_api_gateway",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/workflow/execute", "server.address": "api-gateway-main", "server.port": 443 }
+      }
+    },
+    {
+      "id": "l1_edge_cache",
+      "name": "L1 Edge Cache (Lambda@Edge KV)",
+      "type": "cache",
+      "replicas": 6,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 1, "mhz": 2800 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l1_edge_cache_lookup",
+        "span_kind": "client",
+        "attributes": { "cache.system": "lambda_edge_kv", "cache.operation": "get", "cache.tier": "L1", "cache.size": "128MB" }
+      }
+    },
+    {
+      "id": "l2_elasticache_cluster",
+      "name": "L2 ElastiCache Regional Cluster",
+      "type": "cache",
+      "replicas": 6,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 2600 },
+      "service_demand_ms": { "mean": 0.8, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "redis_cluster_nodes", "multiplicity": 6 }
+      ],
+      "otel": {
+        "span_name": "l2_regional_cache_lookup",
+        "span_kind": "client",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "cache.tier": "L2", "net.peer.name": "elasticache-cluster-enhanced" }
+      }
+    },
+    {
+      "id": "lambda_workflow_controller_v3",
+      "name": "Lambda Workflow Controller v3 (Streaming)",
+      "type": "function",
+      "replicas": 20,
+      "threads": 1,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 2, "mhz": 3000 },
+      "service_demand_ms": { "mean": 18, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "provisioned_concurrency", "multiplicity": 20 },
+        { "name": "streaming_connections", "multiplicity": 500 }
+      ],
+      "otel": {
+        "span_name": "streaming_workflow_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "workflow-controller-v3", "streaming.enabled": "true", "response.streaming": "true" }
+      }
+    },
+    {
+      "id": "lambda_block_manager_v3",
+      "name": "Lambda Block Manager v3 (Concurrent)",
+      "type": "function",
+      "replicas": 30,
+      "threads": 1,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 2, "mhz": 3000 },
+      "service_demand_ms": { "mean": 22, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "provisioned_concurrency", "multiplicity": 30 }
+      ],
+      "otel": {
+        "span_name": "concurrent_block_management",
+        "span_kind": "server",
+        "attributes": { "faas.name": "block-manager-v3", "operation": "parallel_block_fetch", "concurrency.max": "5" }
+      }
+    },
+    {
+      "id": "dynamodb_global_dax",
+      "name": "DynamoDB Global Tables + DAX",
+      "type": "db",
+      "replicas": 9,
+      "threads": 200,
+      "pool_size": 200,
+      "processor": { "cpu_cores": 12, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "dax_cluster", "multiplicity": 3 },
+        { "name": "global_tables", "multiplicity": 3 }
+      ],
+      "otel": {
+        "span_name": "global_dynamodb_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "query", "db.name": "living_blocks_global", "net.peer.name": "dax-global-cluster" }
+      }
+    },
+    {
+      "id": "lambda_block_executors_concurrent",
+      "name": "Lambda Block Executors (Concurrent Streaming)",
+      "type": "function",
+      "replicas": 200,
+      "threads": 1,
+      "pool_size": 200,
+      "processor": { "cpu_cores": 4, "mhz": 3000 },
+      "service_demand_ms": { "mean": 35, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "reserved_concurrency", "multiplicity": 200 },
+        { "name": "streaming_buffers", "multiplicity": 1000 }
+      ],
+      "otel": {
+        "span_name": "concurrent_block_execution",
+        "span_kind": "server",
+        "attributes": { "faas.name": "block-executor-concurrent", "execution.mode": "parallel", "streaming.chunk_size": "64" }
+      }
+    },
+    {
+      "id": "streaming_llm_gateway",
+      "name": "Streaming LLM Gateway Service",
+      "type": "service",
+      "replicas": 5,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 12, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "streaming_connections", "multiplicity": 500 },
+        { "name": "connection_pool", "multiplicity": 30 }
+      ],
+      "otel": {
+        "span_name": "streaming_llm_gateway",
+        "span_kind": "server",
+        "attributes": { "service.name": "streaming-llm-gateway", "streaming.protocol": "sse", "llm.request.type": "streaming" }
+      }
+    },
+    {
+      "id": "openai_streaming_api",
+      "name": "OpenAI Streaming API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 150,
+      "pool_size": 150,
+      "processor": { "cpu_cores": 20, "mhz": 3200 },
+      "service_demand_ms": { "mean": 180, "cv": 0.9, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "openai_streaming_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o-stream", "ai.operation.name": "chat.completions.stream" }
+      }
+    },
+    {
+      "id": "claude_streaming_api",
+      "name": "Claude Streaming API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 120,
+      "pool_size": 120,
+      "processor": { "cpu_cores": 20, "mhz": 3200 },
+      "service_demand_ms": { "mean": 220, "cv": 1.0, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "claude_streaming_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.anthropic.com", "ai.model.name": "claude-3-sonnet-stream", "ai.operation.name": "messages.stream" }
+      }
+    },
+    {
+      "id": "l3_global_cache",
+      "name": "L3 Global DynamoDB Cache",
+      "type": "cache",
+      "replicas": 9,
+      "threads": 300,
+      "pool_size": 300,
+      "processor": { "cpu_cores": 16, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1.5, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "global_cache_tables", "multiplicity": 3 }
+      ],
+      "otel": {
+        "span_name": "l3_global_cache_lookup",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "get_item", "cache.tier": "L3", "cache.scope": "global" }
+      }
+    },
+    {
+      "id": "eventbridge_streaming",
+      "name": "EventBridge Streaming Events",
+      "type": "message_broker",
+      "replicas": 5,
+      "threads": 200,
+      "pool_size": 200,
+      "processor": { "cpu_cores": 12, "mhz": 2800 },
+      "service_demand_ms": { "mean": 6, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "streaming_event_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "streaming-workflow-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "id": "s3_accelerated_storage",
+      "name": "S3 Artifact Storage + Transfer Acceleration",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 300,
+      "pool_size": 300,
+      "processor": { "cpu_cores": 16, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "s3_accelerated_operation",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "living-blocks-artifacts-accelerated", "aws.s3.key": "streaming/output", "http.request.method": "PUT", "aws.s3.transfer_acceleration": "true" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "user_interface_streaming",
+      "to": "cloudfront_edge_ai",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "streaming_user_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.company.com/api/workflow/execute", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "cloudfront_edge_ai",
+      "to": "request_classifier",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 100,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.995
+        }
+      },
+      "otel": {
+        "span_name": "edge_to_classifier",
+        "span_kind": "client",
+        "attributes": { "classification.input": "request_complexity", "ai.model.type": "classifier" }
+      }
+    },
+    {
+      "from": "request_classifier",
+      "to": "edge_ai_processor",
+      "type": "sync_call",
+      "visit_ratio": 0.4,
+      "branch_probability": 0.4,
+      "policy": {
+        "timeout_ms": 100,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "route_to_edge_ai",
+        "span_kind": "client",
+        "attributes": { "classification.result": "simple", "routing.destination": "edge_ai" }
+      }
+    },
+    {
+      "from": "request_classifier",
+      "to": "l1_edge_cache",
+      "type": "cache_get",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 50,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.995
+        }
+      },
+      "otel": {
+        "span_name": "route_to_edge_cache",
+        "span_kind": "client",
+        "attributes": { "classification.result": "cached", "cache.operation": "get", "cache.tier": "L1" }
+      }
+    },
+    {
+      "from": "request_classifier",
+      "to": "fast_path_controller",
+      "type": "sync_call",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "route_to_fast_path",
+        "span_kind": "client",
+        "attributes": { "classification.result": "complex", "routing.destination": "fast_path" }
+      }
+    },
+    {
+      "from": "fast_path_controller",
+      "to": "api_gateway_main",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "fast_path_to_main_gateway",
+        "span_kind": "client",
+        "attributes": { "routing.source": "fast_path", "gateway.type": "main" }
+      }
+    },
+    {
+      "from": "l1_edge_cache",
+      "to": "l2_elasticache_cluster",
+      "type": "cache_get",
+      "visit_ratio": 0.6,
+      "branch_probability": 0.6,
+      "policy": {
+        "timeout_ms": 100,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 20, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l1_miss_to_l2",
+        "span_kind": "client",
+        "attributes": { "cache.miss": "L1", "cache.operation": "get", "cache.tier": "L2" }
+      }
+    },
+    {
+      "from": "api_gateway_main",
+      "to": "lambda_workflow_controller_v3",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 6000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "gateway_to_streaming_workflow",
+        "span_kind": "client",
+        "attributes": { "faas.invocation_id": "uuid", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller_v3",
+      "to": "lambda_block_manager_v3",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 4000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 100, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_concurrent_manager",
+        "span_kind": "client",
+        "attributes": { "execution.mode": "concurrent", "coordination.timeout": "200ms" }
+      }
+    },
+    {
+      "from": "lambda_block_manager_v3",
+      "to": "dynamodb_global_dax",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "concurrent_metadata_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "dynamodb", "db.operation": "batch_get_item", "concurrency.max": "5" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller_v3",
+      "to": "lambda_block_executors_concurrent",
+      "type": "async_call",
+      "visit_ratio": 2.2,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_concurrent_executors",
+        "span_kind": "client",
+        "attributes": { "execution.mode": "parallel", "streaming.enabled": "true", "concurrency.target": "5" }
+      }
+    },
+    {
+      "from": "lambda_block_executors_concurrent",
+      "to": "l2_elasticache_cluster",
+      "type": "cache_get",
+      "visit_ratio": 1.0,
+      "branch_probability": 1.0,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 25, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "executor_cache_lookup",
+        "span_kind": "client",
+        "attributes": { "cache.operation": "get", "cache.tier": "L2", "streaming.context": "true" }
+      }
+    },
+    {
+      "from": "l2_elasticache_cluster",
+      "to": "l3_global_cache",
+      "type": "cache_get",
+      "visit_ratio": 0.15,
+      "branch_probability": 0.15,
+      "policy": {
+        "timeout_ms": 300,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "l2_miss_to_l3",
+        "span_kind": "client",
+        "attributes": { "cache.miss": "L2", "cache.operation": "get", "cache.tier": "L3" }
+      }
+    },
+    {
+      "from": "lambda_block_executors_concurrent",
+      "to": "streaming_llm_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.05,
+      "branch_probability": 0.05,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.95
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.05, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "cache_miss_streaming_llm",
+        "span_kind": "client",
+        "attributes": { "cache.miss": "all_tiers", "streaming.enabled": "true", "llm.request.type": "streaming" }
+      }
+    },
+    {
+      "from": "streaming_llm_gateway",
+      "to": "openai_streaming_api",
+      "type": "external_http",
+      "visit_ratio": 0.85,
+      "branch_probability": 0.85,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 800, "jitter_pct": 25 },
+          "success_prob": 0.94
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.05, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "streaming_openai_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o-stream", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "streaming_llm_gateway",
+      "to": "claude_streaming_api",
+      "type": "external_http",
+      "visit_ratio": 0.15,
+      "branch_probability": 0.15,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 1000, "jitter_pct": 25 },
+          "success_prob": 0.92
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.05, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "streaming_claude_fallback",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.anthropic.com/v1/messages", "ai.model.name": "claude-3-sonnet-stream", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "streaming_llm_gateway",
+      "to": "l2_elasticache_cluster",
+      "type": "cache_set",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "streaming_cache_store",
+        "span_kind": "client",
+        "attributes": { "cache.operation": "set", "cache.tier": "L2", "cache.ttl": "3600", "streaming.response": "true" }
+      }
+    },
+    {
+      "from": "l2_elasticache_cluster",
+      "to": "l1_edge_cache",
+      "type": "cache_set",
+      "visit_ratio": 0.7,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "l2_to_l1_propagation",
+        "span_kind": "client",
+        "attributes": { "cache.operation": "set", "cache.tier": "L1", "cache.propagation": "async" }
+      }
+    },
+    {
+      "from": "lambda_workflow_controller_v3",
+      "to": "eventbridge_streaming",
+      "type": "publish",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1500,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "streaming_workflow_event",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "eventbridge", "messaging.destination": "streaming-workflow-events", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "lambda_block_executors_concurrent",
+      "to": "s3_accelerated_storage",
+      "type": "external_http",
+      "visit_ratio": 0.6,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "accelerated_artifact_storage",
+        "span_kind": "client",
+        "attributes": { "aws.s3.bucket": "living-blocks-artifacts-accelerated", "aws.s3.transfer_acceleration": "true", "execution.mode": "concurrent" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": [
+    "user_interface_streaming",
+    "cloudfront_edge_ai",
+    "request_classifier",
+    "edge_ai_processor",
+    "l1_edge_cache",
+    "fast_path_controller",
+    "api_gateway_main",
+    "l2_elasticache_cluster",
+    "lambda_workflow_controller_v3",
+    "lambda_block_manager_v3",
+    "dynamodb_global_dax",
+    "lambda_block_executors_concurrent",
+    "l3_global_cache",
+    "streaming_llm_gateway",
+    "openai_streaming_api",
+    "claude_streaming_api",
+    "eventbridge_streaming",
+    "s3_accelerated_storage"
+  ]
+}

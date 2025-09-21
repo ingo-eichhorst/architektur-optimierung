@@ -1,0 +1,630 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "GET /campaigns/create - Nuxt slice-based Living Block creation with SSR and type-safe API routes",
+    "assumptions": [
+      "Nuxt 3 application with 8 CPU cores at 3000 MHz for build optimization",
+      "Hot module replacement adds 5ms overhead during development",
+      "Type-safe auto-imports add 2ms compilation overhead per slice",
+      "SSR/SSG engine takes 12ms for server-side rendering",
+      "Pinia store operations take 1ms for state management",
+      "Slice composition overhead: 3ms per slice interaction",
+      "PostgreSQL database with 8ms average query time",
+      "LLM API Gateway routes add 4ms routing overhead",
+      "File-based routing resolution takes 2ms",
+      "Vue 3 reactivity system adds 1.5ms per composable execution"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 1.6 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "Client Browser",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 3, "cv": 0.6, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "campaign_create_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.path": "/campaigns/create", "user_agent.original": "Vue/Nuxt App" }
+      }
+    },
+    {
+      "id": "nuxt_server",
+      "name": "Nuxt Web Server",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 10, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "nuxt_server_request",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "GET", "http.route": "/campaigns/create", "server.address": "localhost", "server.port": 3000, "nuxt.ssr": "true" }
+      }
+    },
+    {
+      "id": "router_resolver",
+      "name": "File-based Router Resolver",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "route_resolution",
+        "span_kind": "internal",
+        "attributes": { "component": "nuxt_router", "operation": "resolve_route", "route.file_based": "true" }
+      }
+    },
+    {
+      "id": "base_slice",
+      "name": "Base Slice Infrastructure",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 6, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "base_slice_processing",
+        "span_kind": "internal",
+        "attributes": { "component": "base_slice", "operation": "provide_infrastructure", "slice.type": "base" }
+      }
+    },
+    {
+      "id": "auth_middleware",
+      "name": "Authentication Middleware",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 3, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "auth_middleware",
+        "span_kind": "internal",
+        "attributes": { "component": "auth_middleware", "operation": "validate_session" }
+      }
+    },
+    {
+      "id": "pinia_store",
+      "name": "Pinia State Store",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 1, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "pinia_store_operation",
+        "span_kind": "internal",
+        "attributes": { "component": "pinia", "operation": "state_management", "store.reactive": "true" }
+      }
+    },
+    {
+      "id": "campaign_slice",
+      "name": "Campaign Living Block Slice",
+      "type": "service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 15, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "campaign_slice_execution",
+        "span_kind": "server",
+        "attributes": { "component": "campaign_slice", "slice.type": "living_block", "operation": "create_campaign" }
+      }
+    },
+    {
+      "id": "slice_composition",
+      "name": "Slice Composition Engine",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 4, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "slice_composition",
+        "span_kind": "internal",
+        "attributes": { "component": "slice_engine", "operation": "compose_slices", "auto_imports": "enabled" }
+      }
+    },
+    {
+      "id": "ssr_engine",
+      "name": "SSR/SSG Engine",
+      "type": "service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 12, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "ssr_rendering",
+        "span_kind": "internal",
+        "attributes": { "component": "ssr_engine", "operation": "server_side_render", "vue.version": "3" }
+      }
+    },
+    {
+      "id": "api_routes",
+      "name": "Unified API Routes",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "api_route_execution",
+        "span_kind": "server",
+        "attributes": { "component": "api_routes", "operation": "execute_api", "route.unified": "true" }
+      }
+    },
+    {
+      "id": "composables_engine",
+      "name": "Vue Composables Engine",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 3, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "composables_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "composables", "operation": "reactive_execution", "vue.composition_api": "true" }
+      }
+    },
+    {
+      "id": "llm_api_gateway",
+      "name": "LLM API Gateway Routes",
+      "type": "service",
+      "replicas": 1,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 4, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "llm_gateway_routing",
+        "span_kind": "internal",
+        "attributes": { "component": "llm_gateway", "operation": "route_llm_request", "api.type_safe": "true" }
+      }
+    },
+    {
+      "id": "external_llm_api",
+      "name": "External LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 280, "cv": 1.4, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "external_llm_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions" }
+      }
+    },
+    {
+      "id": "cache_decision",
+      "name": "Cache Decision Layer",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_cache_strategy" }
+      }
+    },
+    {
+      "id": "nuxt_cache",
+      "name": "Nuxt Integrated Cache",
+      "type": "cache",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "nuxt_cache_operation",
+        "span_kind": "internal",
+        "attributes": { "cache.system": "nuxt", "cache.operation": "get", "cache.layer": "ssr" }
+      }
+    },
+    {
+      "id": "database_integration",
+      "name": "Database Integration Layer",
+      "type": "service",
+      "replicas": 1,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 3, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "postgresql_connection_pool", "multiplicity": 25 }
+      ],
+      "otel": {
+        "span_name": "database_integration",
+        "span_kind": "internal",
+        "attributes": { "component": "database_integration", "operation": "query_preparation" }
+      }
+    },
+    {
+      "id": "postgresql_db",
+      "name": "PostgreSQL Database",
+      "type": "db",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 4, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.9, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "postgresql_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "postgresql", "db.operation": "SELECT", "db.name": "living_blocks", "db.sql.table": "campaigns" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "nuxt_server",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "client_to_nuxt_server",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.full": "http://localhost:3000/campaigns/create", "network.protocol.name": "http" }
+      }
+    },
+    {
+      "from": "nuxt_server",
+      "to": "router_resolver",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "route_resolution_call",
+        "span_kind": "internal",
+        "attributes": { "component": "router", "operation": "resolve_file_based_route" }
+      }
+    },
+    {
+      "from": "nuxt_server",
+      "to": "base_slice",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "base_slice_invocation",
+        "span_kind": "internal",
+        "attributes": { "component": "base_slice", "operation": "initialize_infrastructure" }
+      }
+    },
+    {
+      "from": "base_slice",
+      "to": "auth_middleware",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "auth_middleware_call",
+        "span_kind": "internal",
+        "attributes": { "component": "auth_middleware", "operation": "validate_authentication" }
+      }
+    },
+    {
+      "from": "base_slice",
+      "to": "pinia_store",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 25, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "pinia_store_access",
+        "span_kind": "internal",
+        "attributes": { "component": "pinia", "operation": "access_global_state" }
+      }
+    },
+    {
+      "from": "base_slice",
+      "to": "slice_composition",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "slice_composition_call",
+        "span_kind": "internal",
+        "attributes": { "component": "slice_composition", "operation": "compose_living_blocks" }
+      }
+    },
+    {
+      "from": "slice_composition",
+      "to": "campaign_slice",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "campaign_slice_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "campaign_slice", "slice.auto_imports": "enabled", "operation": "execute_campaign_block" }
+      }
+    },
+    {
+      "from": "campaign_slice",
+      "to": "composables_engine",
+      "type": "sync_call",
+      "visit_ratio": 1.5,
+      "policy": {
+        "timeout_ms": 1500,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "composables_invocation",
+        "span_kind": "internal",
+        "attributes": { "component": "composables", "operation": "execute_reactive_logic" }
+      }
+    },
+    {
+      "from": "campaign_slice",
+      "to": "api_routes",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 4000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 12 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "api_routes_call",
+        "span_kind": "internal",
+        "attributes": { "component": "api_routes", "operation": "execute_unified_api" }
+      }
+    },
+    {
+      "from": "api_routes",
+      "to": "llm_api_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.6,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 400, "jitter_pct": 20 },
+          "success_prob": 0.93
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 90000 }
+      },
+      "otel": {
+        "span_name": "llm_gateway_call",
+        "span_kind": "internal",
+        "attributes": { "component": "llm_gateway", "operation": "route_ai_request" }
+      }
+    },
+    {
+      "from": "llm_api_gateway",
+      "to": "external_llm_api",
+      "type": "external_http",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 600, "jitter_pct": 25 },
+          "success_prob": 0.89
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 120000 }
+      },
+      "otel": {
+        "span_name": "external_llm_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o" }
+      }
+    },
+    {
+      "from": "nuxt_server",
+      "to": "ssr_engine",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "ssr_engine_call",
+        "span_kind": "internal",
+        "attributes": { "component": "ssr_engine", "operation": "server_side_render" }
+      }
+    },
+    {
+      "from": "ssr_engine",
+      "to": "cache_decision",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_decision_check",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_ssr_cache" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "nuxt_cache",
+      "type": "cache_get",
+      "visit_ratio": 0.7,
+      "branch_probability": 0.7,
+      "policy": {
+        "timeout_ms": 300,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 25, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "nuxt_cache_hit",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "true", "cache.system": "nuxt", "cache.operation": "get" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "database_integration",
+      "type": "sync_call",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 12 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "cache_miss_database_call",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "false", "component": "database_integration" }
+      }
+    },
+    {
+      "from": "database_integration",
+      "to": "postgresql_db",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "postgresql_database_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "postgresql", "db.operation": "SELECT", "db.statement": "SELECT * FROM campaigns WHERE user_id = ?" }
+      }
+    },
+    {
+      "from": "api_routes",
+      "to": "database_integration",
+      "type": "sync_call",
+      "visit_ratio": 0.8,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 12 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "api_database_integration",
+        "span_kind": "internal",
+        "attributes": { "component": "database_integration", "operation": "api_data_access" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "nuxt_server", "router_resolver", "base_slice", "auth_middleware", "pinia_store", "slice_composition", "campaign_slice", "composables_engine", "api_routes", "llm_api_gateway", "external_llm_api", "ssr_engine", "cache_decision", "nuxt_cache", "database_integration", "postgresql_db"]
+}

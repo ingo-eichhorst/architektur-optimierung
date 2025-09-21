@@ -1,0 +1,424 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "POST /api/workflow/execute - Microservices Living Block workflow execution with external AI",
+    "assumptions": [
+      "API Gateway with 8 CPU cores at 3000 MHz, 3 replicas with load balancing",
+      "Each microservice has independent scaling: 2-5 replicas depending on load",
+      "Kafka message queue with 50ms latency for async communication",
+      "MongoDB distributed cluster with 10ms average query time",
+      "Redis cache with 2ms latency and 80% hit ratio",
+      "External LLM API calls have 300ms latency with 90% success rate",
+      "Network latency between services: 5ms average",
+      "Database connection pools: 10 connections per service",
+      "Circuit breaker threshold: 50% failure rate with 60s cooldown",
+      "Retry policy: max 3 retries with exponential backoff"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 2.0 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "Client Applications",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "workflow_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.path": "/api/workflow/execute", "user_agent.original": "WorkflowClient/1.0" }
+      }
+    },
+    {
+      "id": "api_gateway",
+      "name": "API Gateway",
+      "type": "api_gateway",
+      "replicas": 3,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "api_gateway_routing",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/workflow/execute", "server.address": "api-gateway", "server.port": 8080 }
+      }
+    },
+    {
+      "id": "workflow_engine",
+      "name": "Workflow Engine Service",
+      "type": "service",
+      "replicas": 3,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 4, "mhz": 2800 },
+      "service_demand_ms": { "mean": 15, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 10 }
+      ],
+      "otel": {
+        "span_name": "workflow_execution",
+        "span_kind": "server",
+        "attributes": { "service.name": "workflow-engine", "service.version": "1.2.0", "operation": "execute_workflow" }
+      }
+    },
+    {
+      "id": "block_registry",
+      "name": "Block Registry Service",
+      "type": "service",
+      "replicas": 2,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 2, "mhz": 2400 },
+      "service_demand_ms": { "mean": 5, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 10 }
+      ],
+      "otel": {
+        "span_name": "block_registry_lookup",
+        "span_kind": "server",
+        "attributes": { "service.name": "block-registry", "operation": "get_block_definition" }
+      }
+    },
+    {
+      "id": "cache_decision",
+      "name": "Cache Decision",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_cache" }
+      }
+    },
+    {
+      "id": "redis_cache",
+      "name": "Redis Cache",
+      "type": "cache",
+      "replicas": 2,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 4, "mhz": 2600 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "redis_get",
+        "span_kind": "client",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "net.peer.name": "redis-cluster", "db.redis.database_index": 0 }
+      }
+    },
+    {
+      "id": "block_runtime",
+      "name": "Block Runtime Services",
+      "type": "service",
+      "replicas": 5,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 25, "cv": 1.0, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 15 }
+      ],
+      "otel": {
+        "span_name": "block_execution",
+        "span_kind": "server",
+        "attributes": { "service.name": "block-runtime", "block.type": "creative_campaign", "operation": "execute_block" }
+      }
+    },
+    {
+      "id": "ai_gateway",
+      "name": "AI Service Gateway",
+      "type": "service",
+      "replicas": 3,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 4, "mhz": 2600 },
+      "service_demand_ms": { "mean": 12, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "ai_gateway_processing",
+        "span_kind": "server",
+        "attributes": { "service.name": "ai-gateway", "operation": "route_llm_request" }
+      }
+    },
+    {
+      "id": "external_llm",
+      "name": "External LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 200,
+      "pool_size": 200,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 300, "cv": 1.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "llm_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions" }
+      }
+    },
+    {
+      "id": "kafka_queue",
+      "name": "Kafka Message Queue",
+      "type": "message_broker",
+      "replicas": 3,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 2800 },
+      "service_demand_ms": { "mean": 5, "cv": 0.6, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "kafka_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "kafka", "messaging.destination": "workflow-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "id": "mongodb_cluster",
+      "name": "MongoDB Distributed Cluster",
+      "type": "db",
+      "replicas": 3,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 8, "mhz": 2400 },
+      "service_demand_ms": { "mean": 10, "cv": 1.2, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "mongodb_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.name": "living_blocks", "db.collection.name": "workflows", "net.peer.name": "mongo-cluster" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "api_gateway",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "client_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.company.com/api/workflow/execute", "network.protocol.name": "https" }
+      }
+    },
+    {
+      "from": "api_gateway",
+      "to": "workflow_engine",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "gateway_to_workflow",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "workflow-engine", "rpc.service": "WorkflowService" }
+      }
+    },
+    {
+      "from": "workflow_engine",
+      "to": "block_registry",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "fixed", "base_ms": 100, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_registry",
+        "span_kind": "client",
+        "attributes": { "rpc.service": "BlockRegistryService", "rpc.method": "GetBlockDefinition" }
+      }
+    },
+    {
+      "from": "workflow_engine",
+      "to": "cache_decision",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_check",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_workflow_cache" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "redis_cache",
+      "type": "cache_get",
+      "visit_ratio": 0.8,
+      "branch_probability": 0.8,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_hit",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "true", "db.system": "redis", "db.operation": "GET" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "block_runtime",
+      "type": "sync_call",
+      "visit_ratio": 0.2,
+      "branch_probability": 0.2,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "cache_miss_block_execution",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "false", "rpc.service": "BlockRuntimeService" }
+      }
+    },
+    {
+      "from": "block_runtime",
+      "to": "ai_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.7,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 25 },
+          "success_prob": 0.92
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.5, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "block_to_ai_gateway",
+        "span_kind": "client",
+        "attributes": { "rpc.service": "AIGatewayService", "operation": "generate_content" }
+      }
+    },
+    {
+      "from": "ai_gateway",
+      "to": "external_llm",
+      "type": "external_http",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 1000, "jitter_pct": 30 },
+          "success_prob": 0.90
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.5, "cooldown_ms": 120000 }
+      },
+      "otel": {
+        "span_name": "external_llm_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o" }
+      }
+    },
+    {
+      "from": "workflow_engine",
+      "to": "kafka_queue",
+      "type": "publish",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "workflow_event_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "kafka", "messaging.destination": "workflow-events", "messaging.operation": "publish" }
+      }
+    },
+    {
+      "from": "block_registry",
+      "to": "mongodb_cluster",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "registry_db_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.collection.name": "block_definitions" }
+      }
+    },
+    {
+      "from": "block_runtime",
+      "to": "mongodb_cluster",
+      "type": "db_query",
+      "visit_ratio": 0.9,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "runtime_db_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.collection.name": "workflow_data" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "api_gateway", "workflow_engine", "block_registry", "cache_decision", "redis_cache", "block_runtime", "ai_gateway", "external_llm", "kafka_queue", "mongodb_cluster"]
+}

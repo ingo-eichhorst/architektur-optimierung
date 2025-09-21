@@ -1,0 +1,561 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "GET /api/plugins/campaign/execute - Plugin-based Living Block execution with hot-swappable modules",
+    "assumptions": [
+      "Single FastAPI application with 6 CPU cores at 2800 MHz",
+      "Plugin system overhead: 3ms per plugin invocation",
+      "Sandbox isolation adds 2ms security overhead per block execution",
+      "Hot-swap capability requires 5ms plugin registry check",
+      "Shared services layer adds 1ms internal routing overhead",
+      "Embedded SQLite database with 4ms average query time",
+      "Redis cache integrated with 1.5ms latency",
+      "AI Gateway manages multiple LLM providers with 250ms average latency",
+      "Plugin marketplace check takes 50ms for updates",
+      "All internal communications are function calls with minimal latency"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 1.8 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "Web Application Client",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "campaign_execute_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.path": "/api/plugins/campaign/execute", "user_agent.original": "WebApp/1.0" }
+      }
+    },
+    {
+      "id": "web_server",
+      "name": "FastAPI Web Server",
+      "type": "service",
+      "replicas": 1,
+      "threads": 80,
+      "pool_size": 80,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "fastapi_handler",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "GET", "http.route": "/api/plugins/campaign/execute", "server.address": "localhost", "server.port": 8000 }
+      }
+    },
+    {
+      "id": "plugin_manager",
+      "name": "Plugin Manager & Loader",
+      "type": "service",
+      "replicas": 1,
+      "threads": 80,
+      "pool_size": 80,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 5, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "plugin_manager_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "plugin_manager", "operation": "load_and_execute", "plugin.hot_swap": "enabled" }
+      }
+    },
+    {
+      "id": "auth_service",
+      "name": "Authentication Service",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "auth_validation",
+        "span_kind": "internal",
+        "attributes": { "component": "auth_service", "operation": "validate_token" }
+      }
+    },
+    {
+      "id": "plugin_registry_check",
+      "name": "Plugin Registry Check",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 1, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "plugin_registry_check",
+        "span_kind": "internal",
+        "attributes": { "component": "plugin_registry", "operation": "check_hot_swap" }
+      }
+    },
+    {
+      "id": "plugin_marketplace",
+      "name": "Plugin Marketplace",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 4, "mhz": 3000 },
+      "service_demand_ms": { "mean": 50, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "plugin_marketplace_check",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "server.address": "marketplace.plugins.com", "plugin.operation": "check_updates" }
+      }
+    },
+    {
+      "id": "block_sandbox_1",
+      "name": "Block Sandbox 1",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 15, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "block_sandbox_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "block_sandbox", "sandbox.id": "sandbox_1", "block.type": "campaign_generator" }
+      }
+    },
+    {
+      "id": "block_sandbox_2",
+      "name": "Block Sandbox 2",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 12, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "block_sandbox_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "block_sandbox", "sandbox.id": "sandbox_2", "block.type": "compliance_check" }
+      }
+    },
+    {
+      "id": "workflow_engine",
+      "name": "Workflow Engine",
+      "type": "service",
+      "replicas": 1,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "workflow_orchestration",
+        "span_kind": "internal",
+        "attributes": { "component": "workflow_engine", "operation": "orchestrate_blocks" }
+      }
+    },
+    {
+      "id": "ai_gateway",
+      "name": "AI Gateway Service",
+      "type": "service",
+      "replicas": 1,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 6, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "ai_gateway_processing",
+        "span_kind": "internal",
+        "attributes": { "component": "ai_gateway", "operation": "route_llm_request" }
+      }
+    },
+    {
+      "id": "external_llm_api",
+      "name": "External LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 16, "mhz": 3200 },
+      "service_demand_ms": { "mean": 250, "cv": 1.3, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "external_llm_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions" }
+      }
+    },
+    {
+      "id": "cache_decision",
+      "name": "Cache Decision",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_cache" }
+      }
+    },
+    {
+      "id": "redis_cache",
+      "name": "Embedded Redis Cache",
+      "type": "cache",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 1.5, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "redis_cache_operation",
+        "span_kind": "internal",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "cache.embedded": "true" }
+      }
+    },
+    {
+      "id": "data_access",
+      "name": "Data Access Layer",
+      "type": "service",
+      "replicas": 1,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "sqlite_connection_pool", "multiplicity": 20 }
+      ],
+      "otel": {
+        "span_name": "data_access_operation",
+        "span_kind": "internal",
+        "attributes": { "component": "data_access", "operation": "query" }
+      }
+    },
+    {
+      "id": "embedded_database",
+      "name": "Embedded SQLite Database",
+      "type": "db",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 4, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "sqlite_query",
+        "span_kind": "internal",
+        "attributes": { "db.system": "sqlite", "db.operation": "SELECT", "db.name": "living_blocks.db", "db.embedded": "true" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "web_server",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "client_to_web_server",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.full": "http://localhost:8000/api/plugins/campaign/execute", "network.protocol.name": "http" }
+      }
+    },
+    {
+      "from": "web_server",
+      "to": "auth_service",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "auth_validation_call",
+        "span_kind": "internal",
+        "attributes": { "component": "auth_service", "operation": "validate" }
+      }
+    },
+    {
+      "from": "web_server",
+      "to": "plugin_manager",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "plugin_manager_invocation",
+        "span_kind": "internal",
+        "attributes": { "component": "plugin_manager", "operation": "execute_plugin" }
+      }
+    },
+    {
+      "from": "plugin_manager",
+      "to": "plugin_registry_check",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "plugin_registry_check",
+        "span_kind": "internal",
+        "attributes": { "component": "plugin_registry", "operation": "check_updates" }
+      }
+    },
+    {
+      "from": "plugin_registry_check",
+      "to": "plugin_marketplace",
+      "type": "external_http",
+      "visit_ratio": 0.1,
+      "branch_probability": 0.1,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.92
+        }
+      },
+      "otel": {
+        "span_name": "plugin_marketplace_update_check",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.full": "https://marketplace.plugins.com/api/updates", "plugin.check": "periodic" }
+      }
+    },
+    {
+      "from": "plugin_manager",
+      "to": "workflow_engine",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 4000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "workflow_engine_invocation",
+        "span_kind": "internal",
+        "attributes": { "component": "workflow_engine", "operation": "orchestrate" }
+      }
+    },
+    {
+      "from": "workflow_engine",
+      "to": "block_sandbox_1",
+      "type": "sync_call",
+      "visit_ratio": 0.8,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "block_sandbox_1_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "block_sandbox", "sandbox.id": "sandbox_1", "block.execution": "isolated" }
+      }
+    },
+    {
+      "from": "workflow_engine",
+      "to": "block_sandbox_2",
+      "type": "sync_call",
+      "visit_ratio": 0.6,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "block_sandbox_2_execution",
+        "span_kind": "internal",
+        "attributes": { "component": "block_sandbox", "sandbox.id": "sandbox_2", "block.execution": "isolated" }
+      }
+    },
+    {
+      "from": "block_sandbox_1",
+      "to": "ai_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.7,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.93
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "ai_gateway_request",
+        "span_kind": "internal",
+        "attributes": { "component": "ai_gateway", "operation": "generate_content" }
+      }
+    },
+    {
+      "from": "ai_gateway",
+      "to": "external_llm_api",
+      "type": "external_http",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 15000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 25 },
+          "success_prob": 0.90
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 90000 }
+      },
+      "otel": {
+        "span_name": "external_llm_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o" }
+      }
+    },
+    {
+      "from": "block_sandbox_1",
+      "to": "cache_decision",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_lookup_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "lookup_decision" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "redis_cache",
+      "type": "cache_get",
+      "visit_ratio": 0.75,
+      "branch_probability": 0.75,
+      "policy": {
+        "timeout_ms": 300,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 20, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "redis_cache_hit",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "true", "db.system": "redis", "db.operation": "GET" }
+      }
+    },
+    {
+      "from": "cache_decision",
+      "to": "data_access",
+      "type": "sync_call",
+      "visit_ratio": 0.25,
+      "branch_probability": 0.25,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "cache_miss_data_access",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "false", "component": "data_access" }
+      }
+    },
+    {
+      "from": "data_access",
+      "to": "embedded_database",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1500,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "sqlite_database_query",
+        "span_kind": "internal",
+        "attributes": { "db.system": "sqlite", "db.operation": "SELECT", "db.statement": "SELECT * FROM campaign_data WHERE id = ?" }
+      }
+    },
+    {
+      "from": "block_sandbox_2",
+      "to": "data_access",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "compliance_data_access",
+        "span_kind": "internal",
+        "attributes": { "component": "data_access", "operation": "compliance_check" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "web_server", "auth_service", "plugin_manager", "plugin_registry_check", "plugin_marketplace", "workflow_engine", "block_sandbox_1", "block_sandbox_2", "ai_gateway", "external_llm_api", "cache_decision", "redis_cache", "data_access", "embedded_database"]
+}

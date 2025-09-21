@@ -1,0 +1,577 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "POST /api/creative/instagram - Real-time streaming Instagram post generation with progressive content delivery",
+    "assumptions": [
+      "API Gateway with 8 CPU cores at 3000 MHz, 3 replicas with WebSocket/SSE streaming support",
+      "Each microservice has independent scaling: 2-5 replicas depending on load",
+      "Kafka message queue with 40ms latency for async communication + event streaming",
+      "MongoDB distributed cluster with 8ms average query time (optimized)",
+      "Multi-tier Redis cache with L1: 30% hit rate (2ms), L2: 70% hit rate (5ms), L3: 90% hit rate (8ms)",
+      "External LLM API calls have streaming support: first token 80ms, full response 250ms",
+      "Network latency between services: 4ms average (optimized connections)",
+      "Database connection pools: 15 connections per service (enhanced)",
+      "Circuit breaker threshold: 40% failure rate with 30s cooldown (optimized)",
+      "Retry policy: max 3 retries with exponential backoff",
+      "WebSocket connections maintained with 25ms streaming chunk intervals",
+      "Progressive content delivery with 50-token chunks",
+      "LLM connection pooling: 50 persistent connections with 300s lifetime"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 2.0 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "Client Applications with Streaming",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1.5, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "streaming_workflow_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.path": "/api/creative/instagram", "user_agent.original": "StreamingClient/2.0", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "id": "streaming_api_gateway",
+      "name": "API Gateway + Streaming Proxy",
+      "type": "api_gateway",
+      "replicas": 3,
+      "threads": 120,
+      "pool_size": 120,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 6, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "websocket_connections", "multiplicity": 500 }
+      ],
+      "otel": {
+        "span_name": "streaming_gateway_routing",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "POST", "http.route": "/api/creative/instagram", "server.address": "streaming-gateway", "server.port": 8080, "websocket.enabled": "true" }
+      }
+    },
+    {
+      "id": "workflow_engine_streaming",
+      "name": "Workflow Engine Service + WebSocket",
+      "type": "service",
+      "replicas": 3,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 4, "mhz": 2800 },
+      "service_demand_ms": { "mean": 12, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 15 },
+        { "name": "websocket_sessions", "multiplicity": 100 }
+      ],
+      "otel": {
+        "span_name": "streaming_workflow_execution",
+        "span_kind": "server",
+        "attributes": { "service.name": "workflow-engine-streaming", "service.version": "2.0.0", "operation": "execute_streaming_workflow", "streaming.mode": "progressive" }
+      }
+    },
+    {
+      "id": "block_registry",
+      "name": "Block Registry Service",
+      "type": "service",
+      "replicas": 2,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 2, "mhz": 2400 },
+      "service_demand_ms": { "mean": 4, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 15 }
+      ],
+      "otel": {
+        "span_name": "block_registry_lookup",
+        "span_kind": "server",
+        "attributes": { "service.name": "block-registry", "operation": "get_block_definition", "block.type": "creative_instagram" }
+      }
+    },
+    {
+      "id": "cache_decision_l1",
+      "name": "L1 Cache Decision (API Gateway)",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 0.3, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l1_cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_l1_cache", "cache.tier": "L1" }
+      }
+    },
+    {
+      "id": "l1_cache_gateway",
+      "name": "L1 Cache (API Gateway In-Memory)",
+      "type": "cache",
+      "replicas": 3,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 2, "mhz": 2600 },
+      "service_demand_ms": { "mean": 2, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l1_cache_get",
+        "span_kind": "client",
+        "attributes": { "cache.system": "in_memory", "cache.operation": "GET", "cache.tier": "L1", "cache.size": "256MB" }
+      }
+    },
+    {
+      "id": "cache_decision_l2",
+      "name": "L2 Cache Decision (Block Runtime)",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 0.4, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l2_cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_l2_cache", "cache.tier": "L2" }
+      }
+    },
+    {
+      "id": "l2_cache_redis",
+      "name": "L2 Cache (Redis Cluster)",
+      "type": "cache",
+      "replicas": 3,
+      "threads": 40,
+      "pool_size": 40,
+      "processor": { "cpu_cores": 4, "mhz": 2600 },
+      "service_demand_ms": { "mean": 5, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l2_redis_get",
+        "span_kind": "client",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "cache.tier": "L2", "net.peer.name": "redis-cluster", "cache.size": "2GB" }
+      }
+    },
+    {
+      "id": "streaming_block_runtime",
+      "name": "Streaming Block Runtime Services",
+      "type": "service",
+      "replicas": 5,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 20, "cv": 0.9, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 20 },
+        { "name": "streaming_buffers", "multiplicity": 100 }
+      ],
+      "otel": {
+        "span_name": "streaming_block_execution",
+        "span_kind": "server",
+        "attributes": { "service.name": "streaming-block-runtime", "block.type": "creative_instagram", "operation": "execute_streaming_block", "streaming.chunk_size": "50_tokens" }
+      }
+    },
+    {
+      "id": "cache_decision_l3",
+      "name": "L3 Cache Decision (AI Gateway)",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.2, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l3_cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_l3_cache", "cache.tier": "L3" }
+      }
+    },
+    {
+      "id": "l3_cache_persistent",
+      "name": "L3 Cache (Persistent Redis)",
+      "type": "cache",
+      "replicas": 3,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 6, "mhz": 2600 },
+      "service_demand_ms": { "mean": 8, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "l3_persistent_cache_get",
+        "span_kind": "client",
+        "attributes": { "db.system": "redis", "db.operation": "GET", "cache.tier": "L3", "net.peer.name": "redis-persistent", "cache.size": "8GB" }
+      }
+    },
+    {
+      "id": "streaming_ai_gateway",
+      "name": "Streaming AI Gateway Service",
+      "type": "service",
+      "replicas": 4,
+      "threads": 80,
+      "pool_size": 80,
+      "processor": { "cpu_cores": 6, "mhz": 2800 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "llm_connection_pool", "multiplicity": 50 }
+      ],
+      "otel": {
+        "span_name": "streaming_ai_gateway_processing",
+        "span_kind": "server",
+        "attributes": { "service.name": "streaming-ai-gateway", "operation": "stream_llm_request", "streaming.protocol": "server_sent_events" }
+      }
+    },
+    {
+      "id": "external_streaming_llm",
+      "name": "External Streaming LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 300,
+      "pool_size": 300,
+      "processor": { "cpu_cores": 20, "mhz": 3400 },
+      "service_demand_ms": { "mean": 80, "cv": 1.2, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "streaming_llm_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4o", "ai.operation.name": "chat.completions", "streaming.enabled": "true", "streaming.first_token_target": "80ms" }
+      }
+    },
+    {
+      "id": "kafka_event_streaming",
+      "name": "Kafka Message Queue + Event Streaming",
+      "type": "message_broker",
+      "replicas": 3,
+      "threads": 120,
+      "pool_size": 120,
+      "processor": { "cpu_cores": 8, "mhz": 2800 },
+      "service_demand_ms": { "mean": 4, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "kafka_streaming_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "kafka", "messaging.destination": "workflow-streaming-events", "messaging.operation": "publish", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "id": "mongodb_optimized",
+      "name": "MongoDB Distributed Cluster (Optimized)",
+      "type": "db",
+      "replicas": 3,
+      "threads": 60,
+      "pool_size": 60,
+      "processor": { "cpu_cores": 8, "mhz": 2600 },
+      "service_demand_ms": { "mean": 8, "cv": 1.0, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "mongodb_optimized_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.name": "living_blocks", "db.collection.name": "workflows", "net.peer.name": "mongo-cluster-optimized" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "streaming_api_gateway",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 12000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 10 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "streaming_client_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.company.com/api/creative/instagram", "network.protocol.name": "https", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "streaming_api_gateway",
+      "to": "workflow_engine_streaming",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 80, "jitter_pct": 8 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "gateway_to_streaming_workflow",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "workflow-engine-streaming", "rpc.service": "StreamingWorkflowService", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "workflow_engine_streaming",
+      "to": "block_registry",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2500,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "fixed", "base_ms": 80, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "workflow_to_registry",
+        "span_kind": "client",
+        "attributes": { "rpc.service": "BlockRegistryService", "rpc.method": "GetBlockDefinition", "block.type": "creative_instagram" }
+      }
+    },
+    {
+      "from": "workflow_engine_streaming",
+      "to": "cache_decision_l1",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 400,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l1_cache_check",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_l1_workflow_cache", "cache.tier": "L1" }
+      }
+    },
+    {
+      "from": "cache_decision_l1",
+      "to": "l1_cache_gateway",
+      "type": "cache_get",
+      "visit_ratio": 0.3,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 300,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 20, "jitter_pct": 3 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l1_cache_hit",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "true", "cache.tier": "L1", "cache.system": "in_memory", "cache.operation": "GET" }
+      }
+    },
+    {
+      "from": "cache_decision_l1",
+      "to": "cache_decision_l2",
+      "type": "sync_call",
+      "visit_ratio": 0.7,
+      "branch_probability": 0.7,
+      "policy": {
+        "timeout_ms": 400,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l1_cache_miss_to_l2",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "false", "cache.tier": "L1", "operation": "check_l2_cache" }
+      }
+    },
+    {
+      "from": "cache_decision_l2",
+      "to": "l2_cache_redis",
+      "type": "cache_get",
+      "visit_ratio": 0.49,
+      "branch_probability": 0.7,
+      "policy": {
+        "timeout_ms": 400,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 30, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l2_cache_hit",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "true", "cache.tier": "L2", "db.system": "redis", "db.operation": "GET" }
+      }
+    },
+    {
+      "from": "cache_decision_l2",
+      "to": "streaming_block_runtime",
+      "type": "sync_call",
+      "visit_ratio": 0.21,
+      "branch_probability": 0.3,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.96
+        }
+      },
+      "otel": {
+        "span_name": "l2_cache_miss_streaming_execution",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "false", "cache.tier": "L2", "rpc.service": "StreamingBlockRuntimeService", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "streaming_block_runtime",
+      "to": "cache_decision_l3",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 500,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l3_cache_check",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_l3_ai_cache", "cache.tier": "L3" }
+      }
+    },
+    {
+      "from": "cache_decision_l3",
+      "to": "l3_cache_persistent",
+      "type": "cache_get",
+      "visit_ratio": 0.9,
+      "branch_probability": 0.9,
+      "policy": {
+        "timeout_ms": 600,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 40, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "l3_cache_hit",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "true", "cache.tier": "L3", "db.system": "redis", "db.operation": "GET" }
+      }
+    },
+    {
+      "from": "cache_decision_l3",
+      "to": "streaming_ai_gateway",
+      "type": "sync_call",
+      "visit_ratio": 0.1,
+      "branch_probability": 0.1,
+      "policy": {
+        "timeout_ms": 6000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 300, "jitter_pct": 20 },
+          "success_prob": 0.94
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 30000 }
+      },
+      "otel": {
+        "span_name": "l3_cache_miss_streaming_ai",
+        "span_kind": "client",
+        "attributes": { "cache.hit": "false", "cache.tier": "L3", "rpc.service": "StreamingAIGatewayService", "operation": "stream_content_generation" }
+      }
+    },
+    {
+      "from": "streaming_ai_gateway",
+      "to": "external_streaming_llm",
+      "type": "external_http",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 8000,
+        "retry": {
+          "max_retries": 4,
+          "backoff": { "type": "exponential", "base_ms": 600, "jitter_pct": 25 },
+          "success_prob": 0.92
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.4, "cooldown_ms": 60000 }
+      },
+      "otel": {
+        "span_name": "external_streaming_llm_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4o", "streaming.enabled": "true", "streaming.first_token_target": "80ms" }
+      }
+    },
+    {
+      "from": "workflow_engine_streaming",
+      "to": "kafka_event_streaming",
+      "type": "publish",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1500,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 80, "jitter_pct": 8 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "streaming_workflow_event_publish",
+        "span_kind": "producer",
+        "attributes": { "messaging.system": "kafka", "messaging.destination": "workflow-streaming-events", "messaging.operation": "publish", "streaming.enabled": "true" }
+      }
+    },
+    {
+      "from": "block_registry",
+      "to": "mongodb_optimized",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 4000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 12 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "registry_optimized_db_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.collection.name": "block_definitions", "db.name": "living_blocks" }
+      }
+    },
+    {
+      "from": "streaming_block_runtime",
+      "to": "mongodb_optimized",
+      "type": "db_query",
+      "visit_ratio": 0.85,
+      "policy": {
+        "timeout_ms": 4000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 150, "jitter_pct": 12 },
+          "success_prob": 0.97
+        }
+      },
+      "otel": {
+        "span_name": "streaming_runtime_db_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "mongodb", "db.operation": "find", "db.collection.name": "workflow_data", "db.name": "living_blocks" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "streaming_api_gateway", "workflow_engine_streaming", "block_registry", "cache_decision_l1", "l1_cache_gateway", "cache_decision_l2", "l2_cache_redis", "streaming_block_runtime", "cache_decision_l3", "l3_cache_persistent", "streaming_ai_gateway", "external_streaming_llm", "kafka_event_streaming", "mongodb_optimized"]
+}

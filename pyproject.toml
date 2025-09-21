@@ -1,0 +1,17 @@
+[project]
+name = "lqn-performance-simulator"
+version = "0.1.0"
+description = "LQN-basiertes Performance-Simulations-Tool für DAG-Visualisierung und Mean Value Analysis"
+readme = "README.md"
+authors = [
+    { name = "Ingo", email = "" }
+]
+maintainers = [
+    { name = "Ingo", email = "" }
+]
+keywords = ["performance", "simulation", "lqn", "queueing", "dag", "mean-value-analysis"]
+requires-python = ">=3.9"
+dependencies = [
+    "networkx>=3.0",
+    "matplotlib>=3.5",
+]

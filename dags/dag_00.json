@@ -1,0 +1,367 @@
+{
+  "version": "1.0",
+  "metadata": {
+    "use_case": "GET /api/campaign/generate - Living Block request with LLM processing",
+    "assumptions": [
+      "Express.js web server with 4 CPU cores at 2400 MHz",
+      "Single replica deployment with 50 worker threads",
+      "Database connection pool of 20 connections",
+      "LLM API calls have 200ms latency (external service)",
+      "Cache hit ratio of 60% for block metadata",
+      "Average service demand of 12ms for web server processing",
+      "Living Blocks Manager takes 8ms per block execution",
+      "Database queries take 6ms on average",
+      "Cache lookups take 1ms on average",
+      "All timeouts set to 5000ms except LLM (10000ms)",
+      "Retry policy: max 2 retries with exponential backoff",
+      "Success probability of 95% for internal operations, 90% for LLM API"
+    ]
+  },
+  "workload": {
+    "arrival_rate_rps": 75,
+    "think_time_ms": 0,
+    "burstiness": { "cv": 2.0 }
+  },
+  "nodes": [
+    {
+      "id": "client",
+      "name": "Web Browser",
+      "type": "client",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 1, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1, "cv": 0.5, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "http_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.path": "/api/campaign/generate", "user_agent.original": "Mozilla/5.0" }
+      }
+    },
+    {
+      "id": "web_server",
+      "name": "Web Server Layer",
+      "type": "service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 12, "cv": 0.7, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "express_handler",
+        "span_kind": "server",
+        "attributes": { "http.request.method": "GET", "http.route": "/api/campaign/generate", "server.address": "localhost", "server.port": 3000 }
+      }
+    },
+    {
+      "id": "blocks_manager",
+      "name": "Living Blocks Manager",
+      "type": "service",
+      "replicas": 1,
+      "threads": 50,
+      "pool_size": 50,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 8, "cv": 0.6, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "blocks_processing",
+        "span_kind": "internal",
+        "attributes": { "component": "blocks_manager", "operation": "execute_campaign_block" }
+      }
+    },
+    {
+      "id": "auth_service",
+      "name": "Authentication Service",
+      "type": "service",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 3, "cv": 0.4, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "auth_validation",
+        "span_kind": "internal",
+        "attributes": { "component": "auth", "operation": "validate_token" }
+      }
+    },
+    {
+      "id": "cache_check",
+      "name": "Cache Decision",
+      "type": "decision",
+      "replicas": 1,
+      "threads": 1,
+      "pool_size": 1,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 0.5, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cache_decision",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check" }
+      }
+    },
+    {
+      "id": "cache",
+      "name": "In-Memory Cache",
+      "type": "cache",
+      "replicas": 1,
+      "threads": 10,
+      "pool_size": 10,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 1, "cv": 0.3, "distribution": "exponential" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "cache_get",
+        "span_kind": "internal",
+        "attributes": { "cache.system": "memory", "cache.operation": "get", "cache.key": "campaign_metadata" }
+      }
+    },
+    {
+      "id": "ai_service",
+      "name": "AI Service Gateway",
+      "type": "service",
+      "replicas": 1,
+      "threads": 30,
+      "pool_size": 30,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 5, "cv": 0.5, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "ai_gateway",
+        "span_kind": "internal",
+        "attributes": { "component": "ai_service", "operation": "prepare_llm_request" }
+      }
+    },
+    {
+      "id": "llm_api",
+      "name": "External LLM API",
+      "type": "external_service",
+      "replicas": 1,
+      "threads": 100,
+      "pool_size": 100,
+      "processor": { "cpu_cores": 8, "mhz": 3000 },
+      "service_demand_ms": { "mean": 200, "cv": 1.2, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "llm_api_call",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "server.address": "api.openai.com", "ai.model.name": "gpt-4", "ai.operation.name": "chat.completions" }
+      }
+    },
+    {
+      "id": "data_access",
+      "name": "Data Access Layer",
+      "type": "service",
+      "replicas": 1,
+      "threads": 20,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 4, "mhz": 2400 },
+      "service_demand_ms": { "mean": 2, "cv": 0.4, "distribution": "lognormal" },
+      "passive_resources": [
+        { "name": "db_connection_pool", "multiplicity": 20 }
+      ],
+      "otel": {
+        "span_name": "data_access",
+        "span_kind": "internal",
+        "attributes": { "component": "orm", "operation": "query" }
+      }
+    },
+    {
+      "id": "database",
+      "name": "Local Database",
+      "type": "db",
+      "replicas": 1,
+      "threads": 10,
+      "pool_size": 20,
+      "processor": { "cpu_cores": 2, "mhz": 2400 },
+      "service_demand_ms": { "mean": 6, "cv": 0.8, "distribution": "lognormal" },
+      "passive_resources": [],
+      "otel": {
+        "span_name": "db_query",
+        "span_kind": "internal",
+        "attributes": { "db.system": "postgresql", "db.operation": "SELECT", "db.name": "living_blocks", "db.sql.table": "campaigns" }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "client",
+      "to": "web_server",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "http_client_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "GET", "url.full": "http://localhost:3000/api/campaign/generate", "network.protocol.name": "http" }
+      }
+    },
+    {
+      "from": "web_server",
+      "to": "auth_service",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 1000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "auth_check",
+        "span_kind": "internal",
+        "attributes": { "component": "auth", "operation": "validate" }
+      }
+    },
+    {
+      "from": "web_server",
+      "to": "blocks_manager",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 5000,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 50, "jitter_pct": 5 },
+          "success_prob": 0.98
+        }
+      },
+      "otel": {
+        "span_name": "blocks_manager_call",
+        "span_kind": "internal",
+        "attributes": { "component": "blocks_manager", "operation": "execute_block" }
+      }
+    },
+    {
+      "from": "blocks_manager",
+      "to": "cache_check",
+      "type": "sync_call",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 100,
+        "retry": {
+          "max_retries": 0,
+          "backoff": { "type": "fixed", "base_ms": 0, "jitter_pct": 0 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_check",
+        "span_kind": "internal",
+        "attributes": { "component": "cache", "operation": "check_exists" }
+      }
+    },
+    {
+      "from": "cache_check",
+      "to": "cache",
+      "type": "cache_get",
+      "visit_ratio": 0.6,
+      "branch_probability": 0.6,
+      "policy": {
+        "timeout_ms": 200,
+        "retry": {
+          "max_retries": 1,
+          "backoff": { "type": "fixed", "base_ms": 10, "jitter_pct": 5 },
+          "success_prob": 0.99
+        }
+      },
+      "otel": {
+        "span_name": "cache_hit",
+        "span_kind": "internal",
+        "attributes": { "cache.system": "memory", "cache.operation": "get", "cache.hit": "true" }
+      }
+    },
+    {
+      "from": "cache_check",
+      "to": "ai_service",
+      "type": "sync_call",
+      "visit_ratio": 0.4,
+      "branch_probability": 0.4,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "cache_miss_ai_call",
+        "span_kind": "internal",
+        "attributes": { "cache.hit": "false", "component": "ai_service" }
+      }
+    },
+    {
+      "from": "ai_service",
+      "to": "llm_api",
+      "type": "external_http",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 10000,
+        "retry": {
+          "max_retries": 3,
+          "backoff": { "type": "exponential", "base_ms": 500, "jitter_pct": 20 },
+          "success_prob": 0.90
+        },
+        "circuit_breaker": { "failure_rate_threshold": 0.3, "cooldown_ms": 30000 }
+      },
+      "otel": {
+        "span_name": "llm_api_request",
+        "span_kind": "client",
+        "attributes": { "http.request.method": "POST", "url.full": "https://api.openai.com/v1/chat/completions", "ai.model.name": "gpt-4" }
+      }
+    },
+    {
+      "from": "blocks_manager",
+      "to": "data_access",
+      "type": "sync_call",
+      "visit_ratio": 0.8,
+      "policy": {
+        "timeout_ms": 3000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 100, "jitter_pct": 10 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "data_access_call",
+        "span_kind": "internal",
+        "attributes": { "component": "data_access", "operation": "get_campaign_data" }
+      }
+    },
+    {
+      "from": "data_access",
+      "to": "database",
+      "type": "db_query",
+      "visit_ratio": 1.0,
+      "policy": {
+        "timeout_ms": 2000,
+        "retry": {
+          "max_retries": 2,
+          "backoff": { "type": "exponential", "base_ms": 200, "jitter_pct": 15 },
+          "success_prob": 0.95
+        }
+      },
+      "otel": {
+        "span_name": "database_query",
+        "span_kind": "client",
+        "attributes": { "db.system": "postgresql", "db.operation": "SELECT", "db.statement": "SELECT * FROM campaigns WHERE id = ?", "net.peer.name": "localhost" }
+      }
+    }
+  ],
+  "acyclic": true,
+  "topo_order": ["client", "web_server", "auth_service", "blocks_manager", "cache_check", "cache", "ai_service", "llm_api", "data_access", "database"]
+}
